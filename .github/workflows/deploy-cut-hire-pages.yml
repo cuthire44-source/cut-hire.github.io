@@ -1,6 +1,5 @@
 name: Publish Cut & Hire (GitHub Pages)
 
-# Deploy after normal site edits and after each successful GTA VI stats refresh.
 on:
   push:
     branches: [main]
@@ -21,13 +20,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    # Never publish after a failed stats run or one from an unexpected repo.
+  build:
     if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      artifact_name: ${{ steps.artifact.outputs.name }}
     steps:
       - name: Check out latest published branch
         uses: actions/checkout@v6
@@ -43,11 +40,54 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Prepare public website
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/cut-hire-site"
+          rsync -a --exclude='.*' --exclude='/scripts/' ./ "$RUNNER_TEMP/cut-hire-site/"
+          test -f "$RUNNER_TEMP/cut-hire-site/index.html"
+          test -f "$RUNNER_TEMP/cut-hire-site/assets/data/gta6-video-stats.json"
+
+      - name: Check uncompressed website size
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'cut-hire-site'
+          files = [p for p in root.rglob('*') if p.is_file()]
+          sizes = [(p.stat().st_size, p) for p in files]
+          total = sum(size for size, _ in sizes)
+          print(f'Website: {len(files):,} files, {total:,} bytes ({total / 1e6:.2f} MB)')
+          print('Largest files:')
+          for size, path in sorted(sizes, reverse=True)[:20]:
+              print(f'{size / 1e6:8.2f} MB  {path.relative_to(root)}')
+          if total > 1_000_000_000:
+              raise SystemExit('Website exceeds the configured 1 GB safety limit. No artifact uploaded.')
+          if total > 800_000_000:
+              print('::warning::Website exceeds 800 MB; GitHub Pages publishing may be slow.')
+          PY
+
+      - name: Set unique artifact name
+        id: artifact
+        run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
       - name: Package static website
         uses: actions/upload-pages-artifact@v4
         with:
-          path: '.'
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ runner.temp }}/cut-hire-site
+          retention-days: 7
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Publish to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}

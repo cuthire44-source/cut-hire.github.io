@@ -3791,7 +3791,7 @@ ring.style.visibility = 'visible';
     modal.setAttribute('aria-hidden','false');
     document.body.style.overflow='hidden';
     // Show the YouTube thumbnail/play button, as in the original Cut & Hire modal.
-    // Starting offsets are preserved for the second and third GTA VI videos.
+    // Starting offsets follow the requested video links.
     frame.src='https://www.youtube.com/embed/'+encodeURIComponent(id)
       +'?playsinline=1&rel=0&start='+sec;
     close.focus({preventScroll:true});
@@ -3833,18 +3833,14 @@ ring.style.visibility = 'visible';
 })();;
 
 // GTA VI — real public YouTube video metadata (title, channel, avatar, views, likes).
-// GitHub Actions + yt-dlp update one static JSON without a YouTube API key.
+// GitHub Actions publishes official YouTube Data API counts; the API key stays server-side.
 (function initGtaShowcaseMetadata(){
   const root=document.getElementById('gta-showcase');
   if(!root)return;
   const cards=Array.from(root.querySelectorAll('.gta-card-details[data-gta-stats-for]'));
   if(!cards.length)return;
   const localUrl='assets/data/gta6-video-stats.json';
-  const githubUrl='https://raw.githubusercontent.com/cuthire44-source/cut-hire.github.io/main/assets/data/gta6-video-stats.json';
-  const isLocal=/^(?:localhost|127\.0\.0\.1)$/.test(location.hostname);
-  // Apply the secondary source first, then the preferred one. Missing fields
-  // from either source never wipe good data from the other.
-  const urls=isLocal?[githubUrl,localUrl]:[localUrl,githubUrl];
+  const officialRemoteUrl='https://raw.githubusercontent.com/cuthire44-source/cut-hire.github.io/main/assets/data/gta6-video-stats.json';
   const compact=new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:1});
   function youtubeChannelUrl(raw){
     if(typeof raw!=='string')return null;
@@ -3891,17 +3887,27 @@ ring.style.visibility = 'visible';
     };
     avatar.src=variants[index++];
   }
+  let latestOfficialTime=0;
   function applyMetadata(data){
     if(!data || typeof data!=='object' || !data.videos || typeof data.videos!=='object')return 0;
+    const official=data.sourceType==='youtube_data_api';
+    const observed=Date.parse(data.updatedAt||'');
+    if(official && (!Number.isFinite(observed)||observed<latestOfficialTime))return 0;
+    if(!official)return 0;
+    latestOfficialTime=observed;
     let changed=0;
     cards.forEach(card=>{
       const metadata=data.videos[card.dataset.gtaStatsFor];
       if(!metadata || typeof metadata!=='object')return;
+      const videoObserved=Date.parse(metadata.updatedAt||data.updatedAt||'');
+      if(!Number.isFinite(videoObserved)||videoObserved<Number(card.dataset.statsObserved||0))return;
+      card.dataset.statsObserved=String(videoObserved);
       changed++;
       const title=card.querySelector('[data-gta-video-title]');
       const channel=card.querySelector('[data-gta-channel]');
       const views=card.querySelector('[data-gta-views]');
       const likes=card.querySelector('[data-gta-likes]');
+      const subs=card.querySelector('[data-gta-subs]');
       if(typeof metadata.title==='string' && metadata.title.trim()){
         title.textContent=metadata.title.trim();title.title=metadata.title.trim();
         const btn=card.parentElement.querySelector('[data-gta-video]');
@@ -3913,29 +3919,48 @@ ring.style.visibility = 'visible';
       const channelUrl=youtubeChannelUrl(metadata.channelUrl);
       if(channelUrl){channel.dataset.channelUrl=channelUrl;}
       updateAvatar(card.querySelector('[data-gta-avatar]'),metadata,card.dataset.gtaStatsFor);
-      if(views && metadata.views!==null && Number.isFinite(metadata.views) && metadata.views>=0)
-        views.textContent=compact.format(metadata.views);
-      if(likes && metadata.likes!==null && Number.isFinite(metadata.likes) && metadata.likes>=0)
-        likes.textContent=compact.format(metadata.likes);
-      if(data.updatedAt && !Number.isNaN(Date.parse(data.updatedAt)))
-        card.title='YouTube details last checked: '+new Date(data.updatedAt).toLocaleString();
+      function renderCount(el,count,label,approximate){
+        if(!el)return;
+        const valid=Number.isSafeInteger(count)&&count>=0;
+        el.textContent=valid?count.toLocaleString('en-US'):'—';
+        const detail=valid?(approximate?'Approximately ':'')+count.toLocaleString('en-US')+' '+label:'Public count unavailable';
+        const status='YouTube Data API · '+new Date(videoObserved).toLocaleString();
+        el.title=detail+' · '+status;
+        if(el.parentElement)el.parentElement.title=el.title;
+        el.setAttribute('aria-label',el.title);
+      }
+      renderCount(views,metadata.views,'views',!official&&metadata.viewsApproximate===true);
+      renderCount(likes,metadata.likes,'likes',!official&&metadata.likesApproximate===true);
+      if(subs && metadata.hiddenSubscriberCount!==true && Number.isSafeInteger(metadata.subscribers) && metadata.subscribers>=0){
+        subs.textContent=compact.format(metadata.subscribers)+' subscribers';
+        subs.title=metadata.subscribers.toLocaleString('en-US')+' subscribers (public count)';
+      }else if(subs){subs.textContent=metadata.hiddenSubscriberCount===true?'Subscribers hidden':'';subs.removeAttribute('title');}
+      if(data.snapshot)card.title='Public YouTube statistics snapshot; counts may have changed.';
+      else if(metadata.updatedAt && !Number.isNaN(Date.parse(metadata.updatedAt)))
+        card.title='YouTube details last refreshed: '+new Date(metadata.updatedAt).toLocaleString();
     });
     return changed;
   }
+  cards.forEach(card=>{
+    const btn=card.parentElement.querySelector('[data-gta-video]');
+    const img=btn?.querySelector('img');
+    if(img)img.addEventListener('error',()=>{
+      if(img.dataset.lowresTried)return;
+      img.dataset.lowresTried='1';
+      img.src='https://i.ytimg.com/vi/'+card.dataset.gtaStatsFor+'/default.jpg';
+    });
+  });
   let activeFetch=null;
   async function refresh(){
     if(activeFetch || document.hidden)return;
     const controller=new AbortController();activeFetch=controller;
     try{
-      // Process both sources: local metadata wins on Live Server; GitHub
-      // metadata wins on the published site. Missing values are retained.
-      for(const url of urls){
+      for(const url of [localUrl,officialRemoteUrl]){
         try{
-          const response=await fetch(url+'?t='+Math.floor(Date.now()/600000),
-            {signal:controller.signal,cache:'no-store'});
+          const response=await fetch(url+'?t='+Math.floor(Date.now()/600000),{signal:controller.signal,cache:'no-store'});
           if(!response.ok)continue;
           const data=await response.json();
-          applyMetadata(data);
+          if(data.sourceType==='youtube_data_api')applyMetadata(data);
         }catch(error){if(error.name==='AbortError')break;}
       }
     }catch(_){/* Missing data / offline / YouTube unavailable; never invent details. */}

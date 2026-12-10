@@ -8523,3 +8523,10 @@ body.cnh-policy-active #cnh-policy-portal{opacity:1;visibility:visible;pointer-e
 @media(max-width:820px) and (prefers-reduced-motion:reduce){
   #work #cat-tabs .cat-tab{opacity:1!important;transform:none!important;transition:none!important;}
 }
+
+/* GTA VI showcase — subscriber count, matching existing card typography. */
+#gta-showcase .gta-card-subs{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e7b8d7;font:600 11px/1.25 'DM Sans',sans-serif;}
+#gta-showcase .gta-card-subs:empty{display:none;}
+
+/* GTA official counts: allow full numbers without truncating the title. */
+#gta-showcase .gta-feature-grid-long .gta-card-metric{font-variant-numeric:tabular-nums;font-size:clamp(11px,1vw,13px);}

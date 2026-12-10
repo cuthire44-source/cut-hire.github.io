@@ -3,7 +3,7 @@
 
 Reads YOUTUBE_API_KEY from the environment (GitHub Actions repository secret),
 never writes or logs that key, and preserves previously valid values on errors.
-The output shape is unchanged for the Cut & Hire website.
+Uses the existing JSON and avatar paths, with official source and subscriber metadata.
 """
 
 from __future__ import annotations
@@ -19,12 +19,12 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 VIDEO_IDS = (
-    "a-YFN3ES69M",
-    "hqJTNzRkVms",
-    "ZUPsRg7i4Bg",
-    "UpNCw7eWOng",
-    "0qCw4co8QCg",
-    "wbYVbvnNbAc",
+    "4ui9kF2Ys-4",
+    "1zPmx7bfpdQ",
+    "jZnf9LSeC5I",
+    "Hcg067atjCU",
+    "ymCHX_Dcc-U",
+    "1O_GCgCu-j4",
 )
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "assets/data/gta6-video-stats.json"
@@ -85,7 +85,7 @@ def load_existing():
     except (OSError, ValueError):
         print("Existing JSON unreadable; keeping it untouched if the API fails.", file=sys.stderr)
         return empty
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("sourceType") != "youtube_data_api":
         return empty
     safe = {}
     videos = data.get("videos", {})
@@ -95,7 +95,7 @@ def load_existing():
             if not isinstance(item, dict):
                 continue
             entry = {}
-            for key in ("views", "likes"):
+            for key in ("views", "likes", "subscribers"):
                 val = count_or_none(item.get(key))
                 if val is not None:
                     entry[key] = val
@@ -112,6 +112,12 @@ def load_existing():
             source = safe_url(item.get("avatarSource"), "avatar")
             if source:
                 entry["avatarSource"] = source
+            if isinstance(item.get("hiddenSubscriberCount"), bool):
+                entry["hiddenSubscriberCount"] = item["hiddenSubscriberCount"]
+            if entry.get("hiddenSubscriberCount") is True:
+                entry.pop("subscribers", None)
+            if isinstance(item.get("updatedAt"), str):
+                entry["updatedAt"] = item["updatedAt"]
             if entry:
                 safe[vid] = entry
     stamp = data.get("updatedAt")
@@ -160,8 +166,8 @@ def api_video_metadata(api_key):
         if isinstance(channel_id, str) and re.fullmatch(r"UC[\w-]+", channel_id):
             channel_ids.add(channel_id)
     if channel_ids:
-        channel_items = api_get("channels", {"part": "snippet", "id": ",".join(sorted(channel_ids))}, api_key)
-        channels = {item["id"]: item.get("snippet") or {} for item in channel_items
+        channel_items = api_get("channels", {"part": "snippet,statistics", "id": ",".join(sorted(channel_ids))}, api_key)
+        channels = {item["id"]: item for item in channel_items
                     if isinstance(item, dict) and isinstance(item.get("id"), str)}
     result = {}
     for video in videos:
@@ -171,7 +177,10 @@ def api_video_metadata(api_key):
         snippet = video.get("snippet") or {}
         stats = video.get("statistics") or {}
         channel_id = snippet.get("channelId")
-        ch = channels.get(channel_id, {})
+        channel_item = channels.get(channel_id, {})
+        ch = channel_item.get("snippet") or {}
+        channel_stats = channel_item.get("statistics") or {}
+        hidden = channel_stats.get("hiddenSubscriberCount")
         thumbnails = ch.get("thumbnails") or {}
         avatar = next((safe_url((thumbnails.get(size) or {}).get("url"), "avatar")
                        for size in ("high", "medium", "default")
@@ -186,6 +195,8 @@ def api_video_metadata(api_key):
             "views": count_or_none(stats.get("viewCount")),
             "likes": count_or_none(stats.get("likeCount")),
             "avatarSource": avatar,
+            "subscribers": count_or_none(channel_stats.get("subscriberCount")) if hidden is not True else None,
+            "hiddenSubscriberCount": hidden if isinstance(hidden, bool) else None,
         }
     return result
 
@@ -250,16 +261,29 @@ def update_stats(fetcher=api_video_metadata, downloader=download_avatar, now=Non
         return 1
     combined = {vid: dict(value) for vid, value in old["videos"].items()}
     success = 0
+    timestamp = now or datetime.now(timezone.utc)
+    if isinstance(timestamp, datetime):
+        timestamp = timestamp.isoformat(timespec="seconds").replace("+00:00", "Z")
     for vid in VIDEO_IDS:
         meta = fetched.get(vid)
         if not isinstance(meta, dict):
             print(f"{vid}: not returned by YouTube; keeping previous values.", file=sys.stderr)
             continue
         entry = dict(combined.get(vid, {}))
-        for attr in ("views", "likes"):
+        for attr in ("views", "likes", "subscribers"):
             val = count_or_none(meta.get(attr))
             if val is not None:
                 entry[attr] = val
+            else:
+                entry.pop(attr, None)
+        hidden = meta.get("hiddenSubscriberCount")
+        if isinstance(hidden, bool):
+            entry["hiddenSubscriberCount"] = hidden
+        else:
+            entry.pop("hiddenSubscriberCount", None)
+        if hidden is True:
+            entry.pop("subscribers", None)
+        entry["updatedAt"] = timestamp
         for attr in ("title", "channel"):
             val = safe_text(meta.get(attr))
             if val:
@@ -293,10 +317,7 @@ def update_stats(fetcher=api_video_metadata, downloader=download_avatar, now=Non
     if combined == old["videos"]:
         print("No changes in public metadata; JSON left unchanged.")
         return 0
-    timestamp = now or datetime.now(timezone.utc)
-    if isinstance(timestamp, datetime):
-        timestamp = timestamp.isoformat(timespec="seconds").replace("+00:00", "Z")
-    payload = {"updatedAt": timestamp, "videos": combined}
+    payload = {"updatedAt": timestamp, "sourceType": "youtube_data_api", "videos": combined}
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     tmp = OUTPUT.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
